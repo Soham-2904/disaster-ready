@@ -36,6 +36,18 @@ function env(name: string): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
+/**
+ * PostgREST accepts the publishable key on its own via `apikey`. Legacy
+ * anon keys are JWTs and are also sent as a bearer token; sending a
+ * non-JWT publishable key as `Authorization: Bearer` makes PostgREST try to
+ * parse it as a JWT, which it rejects.
+ */
+function restHeaders(key: string): Record<string, string> {
+  const headers: Record<string, string> = { apikey: key };
+  if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
+  return headers;
+}
+
 function withTimeout() {
   return AbortSignal.timeout(TIMEOUT_MS);
 }
@@ -85,44 +97,72 @@ async function checkSupabase(): Promise<IntegrationStatus> {
       };
     }
 
-    // 2. Have the migrations actually been applied? (RLS returns an empty
-    //    array for anon, which is a successful read and proves the table exists.)
+    // 2. Have the migrations been applied, and can the Data API reach the
+    //    tables? The probe deliberately targets public.demo_alerts — the
+    //    read-only, explicitly-labelled demonstration feed whose RLS policy is
+    //    "for select using (true)". It therefore proves schema + privileges
+    //    without ever touching a private user table, and it cannot read any
+    //    personal record even if the anon key is published.
     const table = await fetch(
-      `${url.replace(/\/$/, "")}/rest/v1/profiles?select=id&limit=1`,
+      `${url.replace(/\/$/, "")}/rest/v1/demo_alerts?select=is_demo&limit=1`,
       {
-        headers: { apikey: key, Authorization: `Bearer ${key}` },
+        headers: restHeaders(key),
         signal: withTimeout(),
         cache: "no-store",
       }
     );
 
-    if (table.status === 404 || table.status === 400) {
-      let message = "";
-      try {
-        const body = (await table.json()) as { message?: string; code?: string };
-        message = body.message ?? body.code ?? "";
-      } catch {
-        /* ignore parse failure */
-      }
+    let bodyText = "";
+    let bodyCode: string | undefined;
+    try {
+      bodyText = await table.text();
+      const parsed = JSON.parse(bodyText) as { code?: string; message?: string };
+      bodyCode = parsed.code;
+    } catch {
+      /* non-JSON or empty body is fine */
+    }
+
+    // Table genuinely absent → migrations not applied yet (PGRST205).
+    if (table.status === 404) {
       return {
         state: "failed",
-        detail: `Supabase is reachable but the database schema is missing${message ? ` (${message})` : ""}. Run supabase/migrations/001_initial_schema.sql in the Supabase SQL Editor.`,
+        detail:
+          "Supabase is reachable but the DisasterReady tables do not exist yet. Run supabase/migrations/001_initial_schema.sql in the Supabase SQL Editor.",
         checkedAt,
         meta: { schema: "missing" },
+      };
+    }
+
+    // Tables exist but the role has no table-level privilege (42501). Verified
+    // against a live project: PostgREST returns 42501 for existing tables and
+    // PGRST205 for missing ones, so the two cases are distinguishable.
+    if (table.status === 401 || table.status === 403 || bodyCode === "42501") {
+      return {
+        state: "failed",
+        detail:
+          "The tables exist but the anon/authenticated roles have no table privileges, so every read and write is rejected. Run supabase-grants.sql in the Supabase SQL Editor.",
+        checkedAt,
+        meta: { schema: "present", privileges: "missing" },
       };
     }
 
     if (!table.ok) {
       return {
         state: "failed",
-        detail: `Auth is reachable but the database query returned HTTP ${table.status}.`,
+        detail: `Auth is reachable but the data query returned HTTP ${table.status}.${
+          bodyCode === "42703"
+            ? " The demo_alerts table exists but its columns differ from the expected schema — re-run 001_initial_schema.sql."
+            : ""
+        }`,
         checkedAt,
+        meta: { schema: bodyCode === "42703" ? "drift" : "unknown" },
       };
     }
 
     return {
       state: "connected",
-      detail: "Auth service reachable and the DisasterReady tables respond through Row Level Security.",
+      detail:
+        "Auth service reachable and the DisasterReady tables respond through Row Level Security. This check reads only the public demonstration feed — no user records.",
       checkedAt,
       meta: { schema: "ok" },
     };
