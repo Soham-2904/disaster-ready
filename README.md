@@ -79,9 +79,10 @@ saved remotely when it is not.
 `GET /api/status` performs live authenticated calls and returns one of three states per
 integration — `connected`, `not_configured` or `failed`:
 
-- **Supabase** — calls `GET {url}/auth/v1/health` with the anon key, then reads
-  `public.profiles` through PostgREST. This also proves whether the SQL migration has been
-  applied (a missing table is reported as *connection failed — schema missing*).
+- **Supabase** — calls `GET {url}/auth/v1/health` with the anon key, then queries
+  `public.demo_alerts` (the public demonstration feed) through PostgREST. It never reads a
+  private user table. Three failure modes are distinguished: table missing (`PGRST205`),
+  tables present but roles lack privileges (`42501`), and key rejected.
 - **Gemini** — calls `models.list` with the server-side key and verifies that `GEMINI_MODEL`
   is actually offered to that key.
 
@@ -89,6 +90,77 @@ The same statuses appear in **Profile** and **Settings → Integration status** 
 *Re-check* button. Secrets are never returned to the browser.
 
 ---
+
+## Gemini setup (AI assistant)
+
+1. Open [Google AI Studio → API keys](https://aistudio.google.com/app/apikey) and
+   **Create API key**. Copy it once — it is shown in full only at creation.
+2. Put it in `.env.local` (never `.env` committed, never a `NEXT_PUBLIC_` variable):
+
+   ```
+   GEMINI_API_KEY=your-key-here
+   GEMINI_MODEL=gemini-3.8-flash
+   ```
+
+3. Rebuild and restart (`npm run build && npm start`). `/api/chat` reads the key at request
+   time on the server; the browser never receives it, and no `GEMINI_*` value is inlined into
+   the client bundle.
+4. Open **`/status`** (or Profile → Integration status) and confirm Gemini shows
+   **Connected**. That check calls `models.list` with your key and verifies the configured
+   model is actually offered to it.
+
+### Model choice
+
+`gemini-3.8-flash` — checked against Google's catalogue on **2026-12-26**: listed as
+*Stable*, free tier available, no announced shutdown, 1,048,576-token input / 65,536 output.
+
+Do not substitute these, even though they still appear in old tutorials:
+
+| Model | Status |
+| --- | --- |
+| `gemini-1.5-*` | Retired |
+| `gemini-2.0-flash`, `gemini-2.0-flash-lite` | Shut down |
+| `gemini-2.5-flash`, `gemini-2.5-pro` | Shut down **2026-12-01**; requests are silently re-routed to newer models and billed at their rates |
+
+**Gemini 3 and later reject sampling parameters.** Google's 3.8 Flash migration checklist
+says to remove `temperature`, `top_p`, `top_k` and `candidate_count`. `/api/chat` therefore
+sends only `maxOutputTokens`. Adding `temperature` back makes every request fail with
+HTTP 400 — which is exactly the kind of thing that only shows up on the first real call, so
+the test suite asserts the parameter is absent.
+
+### Error contract of `/api/chat`
+
+| Situation | HTTP | `code` |
+| --- | --- | --- |
+| No `GEMINI_API_KEY` | 503 | `missing_key` |
+| Empty/invalid request body | 400 | `bad_request` |
+| Key rejected by Google | 502 | `invalid_key` |
+| Key lacks access / API not enabled | 502 | `forbidden` |
+| Model not offered to this key | 502 | `model_not_found` |
+| Rate limited / quota exhausted (sends `Retry-After`) | 429 | `rate_limited` |
+| Bad parameter for the model (configuration, not the key) | 502 | `config_error` |
+| Google 5xx | 502 | `upstream_error` |
+| Timeout (30 s) | 504 | `timeout` |
+| Network unreachable | 502 | `network_error` |
+| Answer withheld by safety filter | 200 with `reply` | `blocked` / `safety_blocked` |
+| Empty answer | 200 with `reply` | `empty_response` |
+
+Raw Google error text is logged server-side only — never returned to the browser and never
+including the key.
+
+### Testing the assistant without a key or a billing account
+
+```bash
+npm run build                 # qa/gemini-chat.mjs runs `next start`
+node qa/gemini-chat.mjs       # 24 checks against a local stub; nothing reaches Google
+```
+
+The suite starts an HTTPS stub and points the app at it with `GEMINI_API_BASE_URL` (a
+server-side, test-only variable), then exercises every row of the table above plus a
+successful answer, multi-turn history mapping and the guardrails in the system prompt.
+
+> A passing suite proves the plumbing, **not** that live generation works. Only a real
+> request with a real key proves that.
 
 ## Supabase setup
 
