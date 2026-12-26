@@ -128,6 +128,23 @@ sends only `maxOutputTokens`. Adding `temperature` back makes every request fail
 HTTP 400 — which is exactly the kind of thing that only shows up on the first real call, so
 the test suite asserts the parameter is absent.
 
+### Latency: thinking level, history window, streaming
+
+The assistant is a short-form Q&A surface, so latency is treated as a feature:
+
+| Lever | Setting | Why |
+| --- | --- | --- |
+| Thinking level | `generationConfig.thinkingConfig.thinkingLevel = "low"` | `gemini-3.8-flash` defaults to **medium** thinking, which dominates response time for simple questions. `low` is Google's recommendation for latency-sensitive chat. `"minimal"` is rejected on 3.8 Flash (HTTP 400), so it is never sent. |
+| Output budget | `maxOutputTokens: 2048` | Thinking tokens count against this budget too, so a 1024 cap could be consumed entirely by reasoning and return no text. |
+| History | last **8** messages, ≤ 4 000 chars each, ≤ 12 000 chars total | A full transcript is resent on every turn; trimming it cuts prompt tokens and time-to-first-token without hurting self-contained emergency questions. |
+| Streaming | `POST /api/chat` with `stream: true` or `Accept: text/event-stream` → SSE | The answer renders as it is produced instead of after the whole response is generated. The JSON `{ reply }` contract is unchanged for any client that does not ask to stream. |
+| Deadlines | upstream 45 s (`GEMINI_TIMEOUT_MS`), route `maxDuration` 60 s, browser 90 s | Ordered on purpose: the upstream aborts first with a structured error, so the user sees a reason instead of a platform timeout or a hang. |
+
+Diagnostics are single-line JSON (`gemini.ok`, `gemini.upstream_error`, `gemini.failed`,
+`gemini.stream_ok`, …) containing the model, region, elapsed ms, token counts, Google's
+status/reason and whether the deadline or the client aborted. They never contain the API
+key or the user's message text.
+
 ### Error contract of `/api/chat`
 
 | Situation | HTTP | `code` |
@@ -140,7 +157,8 @@ the test suite asserts the parameter is absent.
 | Rate limited / quota exhausted (sends `Retry-After`) | 429 | `rate_limited` |
 | Bad parameter for the model (configuration, not the key) | 502 | `config_error` |
 | Google 5xx | 502 | `upstream_error` |
-| Timeout (30 s) | 504 | `timeout` |
+| Upstream deadline exceeded (45 s by default, `GEMINI_TIMEOUT_MS`) | 504 | `timeout` |
+| Browser cancelled the request | 499 | `client_closed` |
 | Network unreachable | 502 | `network_error` |
 | Answer withheld by safety filter | 200 with `reply` | `blocked` / `safety_blocked` |
 | Empty answer | 200 with `reply` | `empty_response` |
@@ -152,12 +170,24 @@ including the key.
 
 ```bash
 npm run build                 # qa/gemini-chat.mjs runs `next start`
-node qa/gemini-chat.mjs       # 24 checks against a local stub; nothing reaches Google
+node qa/gemini-chat.mjs       # 47 checks against a local stub; nothing reaches Google
 ```
 
 The suite starts an HTTPS stub and points the app at it with `GEMINI_API_BASE_URL` (a
 server-side, test-only variable), then exercises every row of the table above plus a
 successful answer, multi-turn history mapping and the guardrails in the system prompt.
+
+It also covers the latency and robustness behaviour:
+
+- `thinkingConfig.thinkingLevel` is `low`, and `maxOutputTokens` leaves room for both
+  thinking and answer tokens;
+- the key travels in the `x-goog-api-key` header and never in the URL;
+- history is windowed to the last 8 messages and long messages are truncated;
+- an upstream that never answers produces a real `504 timeout` at the configured deadline
+  (asserted with `GEMINI_TIMEOUT_MS=2000`, so the check takes seconds, not minutes);
+- SSE streaming returns incremental deltas, drops `thought` parts, and turns an upstream
+  error into a terminal error frame;
+- diagnostic logs are structured JSON and contain neither the key nor the user's question.
 
 > A passing suite proves the plumbing, **not** that live generation works. Only a real
 > request with a real key proves that.

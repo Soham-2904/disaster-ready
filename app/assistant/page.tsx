@@ -21,6 +21,21 @@ const SUGGESTIONS = [
   "How should I protect my home from wildfire?",
 ];
 
+/**
+ * Client-side cutoff. Deliberately longer than the route's upstream deadline
+ * (GEMINI_TIMEOUT_MS, default 45s) so the server's structured error arrives
+ * first and the user sees a real reason instead of a bare network failure.
+ */
+const CLIENT_TIMEOUT_MS = 90_000;
+
+interface StreamEvent {
+  delta?: string;
+  reply?: string;
+  error?: string;
+  code?: string;
+  done?: boolean;
+}
+
 const WELCOME: Message = {
   id: "welcome",
   role: "assistant",
@@ -33,6 +48,7 @@ export default function AssistantPage() {
   const [messages, setMessages] = useState<Message[]>([WELCOME]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [streamingStarted, setStreamingStarted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -54,24 +70,110 @@ export default function AssistantPage() {
     setInput("");
     setError(null);
     setBusy(true);
+    setStreamingStarted(false);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+
+    // The assistant bubble is created on the first token, then extended in place,
+    // so a streamed answer renders progressively without changing the layout.
+    let assistantId: string | null = null;
+    const append = (chunk: string) => {
+      const id = assistantId ?? `a-${Date.now()}`;
+      const isNew = assistantId === null;
+      assistantId = id;
+      if (isNew) {
+        setStreamingStarted(true);
+        setMessages((prev) => [
+          ...prev,
+          { id, role: "assistant", content: chunk, at: new Date().toISOString() },
+        ]);
+        return;
+      }
+      setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, content: m.content + chunk } : m)));
+    };
 
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({
           messages: history.map((m) => ({ role: m.role, content: m.content })),
+          stream: true,
         }),
+        signal: controller.signal,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Something went wrong.");
-      setMessages((prev) => [
-        ...prev,
-        { id: `a-${Date.now()}`, role: "assistant", content: data.reply, at: new Date().toISOString() },
-      ]);
+
+      const contentType = res.headers.get("content-type") ?? "";
+
+      // JSON response instead of a stream: an error, or a server that predates
+      // streaming. The original { reply } / { error } contract still works.
+      if (!contentType.includes("text/event-stream") || !res.body) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string; reply?: string };
+        if (!res.ok) throw new Error(data.error || `The assistant returned an error (HTTP ${res.status}).`);
+        if (!data.reply) throw new Error(data.error || "The assistant returned an unexpected response.");
+        setMessages((prev) => [
+          ...prev,
+          { id: `a-${Date.now()}`, role: "assistant", content: data.reply as string, at: new Date().toISOString() },
+        ]);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let sawContent = false;
+
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          boundary = buffer.indexOf("\n\n");
+
+          for (const line of frame.split("\n")) {
+            if (!line.startsWith("data:")) continue;
+            const raw = line.slice(5).trim();
+            if (!raw) continue;
+
+            let event: StreamEvent;
+            try {
+              event = JSON.parse(raw) as StreamEvent;
+            } catch {
+              continue;
+            }
+
+            if (event.error) {
+              await reader.cancel().catch(() => undefined);
+              throw new Error(event.error);
+            }
+            if (typeof event.delta === "string" && event.delta) {
+              sawContent = true;
+              append(event.delta);
+            } else if (typeof event.reply === "string" && event.reply) {
+              sawContent = true;
+              append(event.reply);
+            }
+          }
+        }
+      }
+
+      if (!sawContent) throw new Error("The assistant returned an empty answer. Please try again.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not reach the assistant.");
+      if (controller.signal.aborted) {
+        setError(
+          "The assistant took too long to respond. Please try again — the Safety Guides cover the same topics."
+        );
+      } else {
+        setError(err instanceof Error ? err.message : "Could not reach the assistant.");
+      }
     } finally {
+      clearTimeout(timer);
+      setStreamingStarted(false);
       setBusy(false);
     }
   };
@@ -134,7 +236,7 @@ export default function AssistantPage() {
               </div>
             </div>
           ))}
-          {busy && (
+          {busy && !streamingStarted && (
             <div className="flex items-center gap-3 text-sm text-muted">
               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-brand-teal to-brand-blue text-white">
                 <Loader2 size={17} className="animate-spin" aria-hidden />
