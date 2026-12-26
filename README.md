@@ -98,11 +98,20 @@ The same statuses appear in **Profile** and **Settings → Integration status** 
    [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
    and run it. This creates all tables, indexes, triggers and Row Level Security policies.
 3. Copy `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` into `.env.local`.
-4. (Optional) In **Authentication → Providers → Email**, configure email confirmation and
-   password-reset redirect URLs (`<your-site>/login`).
+4. In **Authentication → URL Configuration**, set **Site URL** to the address you actually use
+   and add it (plus `http://localhost:3000`) to **Redirect URLs**. The app builds the links it
+   emails from the current browser origin — `${origin}/login?confirmed=1` for sign-up
+   confirmation and `${origin}/forgot-password?recovery=1` for password recovery — but Supabase
+   only honours a `redirect_to` that is on this allowlist. Leaving it at the default is why
+   confirmation emails sometimes open `localhost` on a phone.
 5. Rebuild and restart (`npm run build && npm start`, or `npm run dev`). The app detects the
    credentials at build time and switches from demo mode to connected mode automatically.
-6. Open **Settings → Integration status** (or `GET /api/status`) and confirm Supabase shows
+6. Optionally run [`supabase-grants.sql`](supabase/migrations) (kept beside the migration) if
+   `/api/status` reports `42501 permission denied` — newer projects do not always expose new
+   tables to the API roles. Column privileges should be `SELECT/INSERT/UPDATE/DELETE` only;
+   `TRUNCATE`, `REFERENCES`, `TRIGGER` and `MAINTAIN` are not needed by the app and should be
+   revoked for `anon`/`authenticated`.
+7. Open **Settings → Integration status**, `/status` or `GET /api/status` and confirm Supabase shows
    **Connected**. Until that check passes, the app keeps working in clearly-labelled demo mode.
 
 > Where to enter the values: locally in `.env.local` at the repository root; on Vercel in

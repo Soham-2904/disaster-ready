@@ -76,6 +76,7 @@ try {
 }
 
 /* ── 2. Mobile drawer: every nav item opens the right page ─────────────── */
+mobileDrawer: {
 try {
   const { context, page } = await newPage({ width: 390, height: 844 });
   await page.goto(BASE + "/dashboard", { waitUntil: "networkidle" });
@@ -95,6 +96,15 @@ try {
     ["Settings", "/settings"],
     ["Dashboard", "/dashboard"],
   ];
+
+  // With Supabase connected, dashboard routes require a real session; without one
+  // every nav target redirects to /login and the drawer never renders. Report that
+  // as skipped instead of failing with a 30s timeout.
+  if (new URL(page.url()).pathname === "/login") {
+    record("mobile/drawer", "SKIPPED — no authenticated session (dashboard routes redirect to /login)");
+    await context.close();
+    break mobileDrawer;
+  }
 
   const drawerChecks = [];
   for (const [label, expected] of items) {
@@ -131,11 +141,19 @@ try {
 } catch (err) {
   record("mobile-drawer/FAILED", String(err).slice(0, 300));
 }
+}
 
 /* ── 3. Desktop sidebar: nav links + active highlight ──────────────────── */
+desktopSidebar: {
 try {
   const { context, page } = await newPage({ width: 1440, height: 900 });
   await page.goto(BASE + "/dashboard", { waitUntil: "networkidle" });
+  await page.waitForTimeout(1000);
+  if (new URL(page.url()).pathname === "/login") {
+    record("desktop/sidebar-items", "SKIPPED — no authenticated session (dashboard routes redirect to /login)");
+    await context.close();
+    break desktopSidebar;
+  }
   const navLabels = await page.locator('aside nav[aria-label="Dashboard"] a').allTextContents();
   record("desktop/sidebar-items", navLabels.map((s) => s.trim()));
   const current = await page
@@ -146,6 +164,7 @@ try {
   await context.close();
 } catch (err) {
   record("desktop-sidebar/FAILED", String(err).slice(0, 300));
+}
 }
 
 /* ── 4. Theme switching + persistence ──────────────────────────────────── */

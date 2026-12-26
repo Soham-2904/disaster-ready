@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
-import { AuthError, AuthFooter, AuthShell, DemoSessionForm, Spinner, SupabaseSetupNotice } from "@/components/AuthCard";
+import { useEffect, useState, type FormEvent } from "react";
+import { AuthError, AuthFooter, AuthShell, AuthSuccess, DemoSessionForm, Spinner, SupabaseSetupNotice } from "@/components/AuthCard";
 import { signIn } from "@/lib/auth";
-import { isSupabaseConfigured } from "@/lib/supabase";
+import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import { inputCls, labelCls } from "@/components/ui";
 
 export default function LoginPage() {
@@ -13,7 +13,38 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  /**
+   * Sign-up confirmation links redirect here as ?confirmed=1. supabase-js
+   * exchanges the token in the URL for a session on load, so if that worked the
+   * user is already signed in and we can go straight to the dashboard. If it
+   * didn't (expired link, or the project has confirmation handled elsewhere),
+   * we say so plainly instead of showing a silent login form.
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("confirmed") !== "1") return;
+
+    setNotice("Your email address is confirmed. You’re signed in.");
+    let cancelled = false;
+    (async () => {
+      const sb = getSupabase();
+      if (!sb) return;
+      const { data } = await sb.auth.getSession();
+      if (cancelled) return;
+      if (data.session) {
+        router.replace("/dashboard");
+      } else {
+        setNotice("Your email address is confirmed. Please log in to continue.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -38,6 +69,7 @@ export default function LoginPage() {
         <SupabaseSetupNotice />
       </div>
 
+      {notice && <AuthSuccess message={notice} />}
       {error && <AuthError message={error} />}
 
       <form onSubmit={submit} className="space-y-4">

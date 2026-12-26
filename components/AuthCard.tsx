@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { AlertCircle, Info, Loader2 } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info, Loader2 } from "lucide-react";
 import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { isSupabaseConfigured } from "@/lib/supabase";
@@ -29,6 +29,15 @@ export function AuthError({ message }: { message: string }) {
   return (
     <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-brand-red/40 bg-[var(--danger-soft)] p-3 text-[13px] text-ink">
       <AlertCircle size={16} className="mt-0.5 shrink-0 text-brand-red" aria-hidden />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+export function AuthSuccess({ message }: { message: string }) {
+  return (
+    <div role="status" className="mb-4 flex items-start gap-2 rounded-xl border border-brand-teal/40 bg-[var(--accent-soft)] p-3 text-[13px] text-ink">
+      <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-brand-teal" aria-hidden />
       <span>{message}</span>
     </div>
   );

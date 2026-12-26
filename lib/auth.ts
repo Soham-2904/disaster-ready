@@ -19,15 +19,55 @@ export interface SessionUser {
   isDemo: boolean;
 }
 
-export async function signUp(email: string, password: string, name: string) {
+/**
+ * The origin the user is actually browsing on, used to build the links Supabase
+ * emails out. Browser-safe: during SSR / prerender there is no window, so it
+ * falls back to the configured public site URL.
+ *
+ * This is what keeps confirmation and recovery emails pointing at the host the
+ * user registered from (localhost, a tunnel, or the deployed domain) instead of
+ * whatever happens to be set as the project's Site URL.
+ */
+export function siteOrigin(): string {
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  const configured = process.env.NEXT_PUBLIC_SITE_URL;
+  return configured && configured.trim() !== "" ? configured.trim().replace(/\/$/, "") : "http://localhost:3000";
+}
+
+export interface SignUpResult {
+  /** True when Supabase created the user but withheld a session (email confirmation pending). */
+  needsConfirmation: boolean;
+  /**
+   * True when Supabase reported no new identity, which is how it signals
+   * "this email is already registered" while email confirmation is enabled
+   * (deliberately ambiguous, to prevent account enumeration).
+   */
+  alreadyRegistered: boolean;
+}
+
+export async function signUp(email: string, password: string, name: string): Promise<SignUpResult> {
   const sb = getSupabase();
   if (!sb) throw new Error("Supabase is not configured. See README → Setup.");
-  const { error } = await sb.auth.signUp({
+  const { data, error } = await sb.auth.signUp({
     email,
     password,
-    options: { data: { display_name: name } },
+    options: {
+      data: { display_name: name },
+      // Send the user back to whichever origin they signed up from. Supabase
+      // appends this to the confirmation link as ?redirect_to=… and it must be
+      // listed under Authentication → URL Configuration → Redirect URLs.
+      emailRedirectTo: `${siteOrigin()}/login?confirmed=1`,
+    },
   });
   if (error) throw new Error(error.message);
+
+  const identities = data.user?.identities;
+  return {
+    needsConfirmation: !data.session,
+    alreadyRegistered: Array.isArray(identities) && identities.length === 0,
+  };
 }
 
 export async function signIn(email: string, password: string) {
@@ -41,7 +81,10 @@ export async function requestPasswordReset(email: string) {
   const sb = getSupabase();
   if (!sb) throw new Error("Supabase is not configured. See README → Setup.");
   const { error } = await sb.auth.resetPasswordForEmail(email, {
-    redirectTo: `${window.location.origin}/login`,
+    // Must land on the page that actually hosts the "set a new password" form,
+    // otherwise the emailed recovery link leaves the user signed in with no way
+    // to choose a new password.
+    redirectTo: `${siteOrigin()}/forgot-password?recovery=1`,
   });
   if (error) throw new Error(error.message);
 }
