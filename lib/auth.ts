@@ -20,20 +20,42 @@ export interface SessionUser {
 }
 
 /**
- * The origin the user is actually browsing on, used to build the links Supabase
- * emails out. Browser-safe: during SSR / prerender there is no window, so it
- * falls back to the configured public site URL.
+ * The configured public URL of this deployment, baked in at build time.
+ * Changing it therefore requires a rebuild, not just an environment change.
+ */
+const CONFIGURED_SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim().replace(/\/+$/, "");
+
+/** Local development origins, where the address bar is the source of truth. */
+const LOCAL_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
+
+export function isLocalOrigin(origin: string): boolean {
+  return LOCAL_ORIGIN.test(origin);
+}
+
+/**
+ * The origin that emailed links point at.
  *
- * This is what keeps confirmation and recovery emails pointing at the host the
- * user registered from (localhost, a tunnel, or the deployed domain) instead of
- * whatever happens to be set as the project's Site URL.
+ * The configured public URL wins everywhere except local development, so a
+ * forgotten tunnel or preview tab can never mint a link to a host that will not
+ * exist for the recipient. On localhost the address bar still decides, which
+ * keeps local email testing working without touching the environment.
+ *
+ * Browser-safe: during SSR / prerender there is no window, so the configured
+ * value is used directly.
  */
 export function siteOrigin(): string {
-  if (typeof window !== "undefined" && window.location?.origin) {
-    return window.location.origin;
-  }
-  const configured = process.env.NEXT_PUBLIC_SITE_URL;
-  return configured && configured.trim() !== "" ? configured.trim().replace(/\/$/, "") : "http://localhost:3000";
+  const here = typeof window !== "undefined" ? window.location?.origin ?? "" : "";
+  if (CONFIGURED_SITE_URL && !isLocalOrigin(here)) return CONFIGURED_SITE_URL;
+  return here || CONFIGURED_SITE_URL || "http://localhost:3000";
+}
+
+/**
+ * Builds a link that Supabase will email out. Both sign-up confirmation and
+ * password recovery go through here, so the redirect rule can only be changed
+ * in one place.
+ */
+function emailLink(path: string): string {
+  return `${siteOrigin()}${path}`;
 }
 
 export interface SignUpResult {
@@ -55,10 +77,11 @@ export async function signUp(email: string, password: string, name: string): Pro
     password,
     options: {
       data: { display_name: name },
-      // Send the user back to whichever origin they signed up from. Supabase
-      // appends this to the confirmation link as ?redirect_to=… and it must be
-      // listed under Authentication → URL Configuration → Redirect URLs.
-      emailRedirectTo: `${siteOrigin()}/login?confirmed=1`,
+      // Supabase appends this to the confirmation link as ?redirect_to=… and it
+      // must be listed under Authentication → URL Configuration → Redirect
+      // URLs. Built from the canonical origin, so a tunnel/preview tab cannot
+      // redirect the new account to a host that will not exist later.
+      emailRedirectTo: emailLink("/login?confirmed=1"),
     },
   });
   if (error) throw new Error(error.message);
@@ -83,8 +106,8 @@ export async function requestPasswordReset(email: string) {
   const { error } = await sb.auth.resetPasswordForEmail(email, {
     // Must land on the page that actually hosts the "set a new password" form,
     // otherwise the emailed recovery link leaves the user signed in with no way
-    // to choose a new password.
-    redirectTo: `${siteOrigin()}/forgot-password?recovery=1`,
+    // to choose a new password. Same canonical-origin rule as sign-up.
+    redirectTo: emailLink("/forgot-password?recovery=1"),
   });
   if (error) throw new Error(error.message);
 }

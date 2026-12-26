@@ -65,7 +65,7 @@ saved remotely when it is not.
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase auth + data sync (publishable/anon key — safe for the browser) | Same as above |
 | `GEMINI_API_KEY` | AI assistant (server-side only) | https://aistudio.google.com/app/apikey |
 | `GEMINI_MODEL` | Optional model override (default `gemini-3.8-flash`) | List models your key can access via the status check |
-| `NEXT_PUBLIC_SITE_URL` | Optional public URL for metadata | — |
+| `NEXT_PUBLIC_SITE_URL` | Canonical public URL; used for emailed auth links outside localhost (baked in at build time) | — |
 
 > ⚠️ **Never** commit `.env.local`, API keys, or the Supabase **service-role** key.
 > The service-role key is never used by this app.
@@ -202,11 +202,14 @@ It also covers the latency and robustness behaviour:
    and run it. This creates all tables, indexes, triggers and Row Level Security policies.
 3. Copy `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` into `.env.local`.
 4. In **Authentication → URL Configuration**, set **Site URL** to the address you actually use
-   and add it (plus `http://localhost:3000`) to **Redirect URLs**. The app builds the links it
-   emails from the current browser origin — `${origin}/login?confirmed=1` for sign-up
-   confirmation and `${origin}/forgot-password?recovery=1` for password recovery — but Supabase
-   only honours a `redirect_to` that is on this allowlist. Leaving it at the default is why
-   confirmation emails sometimes open `localhost` on a phone.
+   and add that URL **with path patterns** to **Redirect URLs** — e.g.
+   `https://your-app.vercel.app/**` and `http://localhost:3000/**`. Supabase only honours a
+   `redirect_to` that matches this list, and `*` does not cross `/`, so a bare origin will not
+   match `/forgot-password?recovery=1`. The app builds the links it emails —
+   `/login?confirmed=1` for sign-up confirmation and `/forgot-password?recovery=1` for password
+   recovery — on the **canonical** origin: `NEXT_PUBLIC_SITE_URL` everywhere except localhost,
+   where the address bar is used instead (see `siteOrigin()` in `lib/auth.ts`). A tunnel or
+   preview tab therefore cannot put its own host into a recipient's email.
 5. Rebuild and restart (`npm run build && npm start`, or `npm run dev`). The app detects the
    credentials at build time and switches from demo mode to connected mode automatically.
 6. Optionally run [`supabase-grants.sql`](supabase/migrations) (kept beside the migration) if

@@ -74,6 +74,10 @@ export default function RegisterPage() {
     }
   };
 
+  // Shown to the user so the confirmation link's destination is unambiguous.
+  // In production this is the canonical site URL, which can differ from the
+  // address bar (e.g. a tunnel or preview host); on localhost it is the address
+  // bar itself.
   const origin = siteOrigin();
 
   return (
