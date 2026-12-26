@@ -144,10 +144,14 @@ public/               PWA icons, manifest icons, service worker
 - The AI assistant provides **educational guidance only**: it cannot provide live alerts,
   dispatch services, or replace official instructions, and directs people in immediate
   danger to local emergency numbers.
-- Safety guides summarise guidance from official sources (Ready.gov, FEMA, Red Cross,
-  USGS, NOAA) and link to them for verification.
-- In an emergency, always call your local emergency number (112 / 911 / 999) and follow
-  official instructions.
+- Safety guides are written for India, with Punjab-specific guidance, and summarise official
+  Indian sources: NDMA, NDMA SACHET, NIDM, the India Meteorological Department (IMD), the
+  Central Water Commission flood-forecasting portal and the Government of Punjab. Every guide
+  lists those sources, distinguishes national guidance from Punjab-specific guidance, and
+  links out for verification.
+- In an emergency in India, call **112** and follow the current instructions of your district
+  administration and local emergency authorities. The platform never presents US agencies or
+  emergency numbers as local guidance.
 
 ---
 

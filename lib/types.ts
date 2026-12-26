@@ -52,6 +52,19 @@ export interface DemoAlert {
   read: boolean;
 }
 
+/** An official information source cited at the end of a safety guide. */
+export interface GuideSource {
+  /** Publishing organisation, e.g. "India Meteorological Department (IMD)" */
+  org: string;
+  /** Page or resource title */
+  title: string;
+  url: string;
+  /** Short explanation of why this source is useful to the reader */
+  why: string;
+  /** National (all-India) guidance vs Punjab-specific guidance */
+  scope: "national" | "punjab";
+}
+
 export interface Guide {
   slug: string;
   title: string;
@@ -66,7 +79,7 @@ export interface Guide {
   safety: string[];
   recovery: string[];
   misconceptions: { claim: string; reality: string }[];
-  sources: { name: string; url: string }[];
+  sources: GuideSource[];
 }
 
 export type ResourceType = "shelter" | "hospital" | "fire" | "public";

@@ -190,24 +190,54 @@ export default function GuideDetailPage({ params }: { params: { slug: string } }
           </div>
         </Section>
 
-        <Section icon={ExternalLink} title="Official information sources">
-          <ul className="space-y-2.5">
-            {guide.sources.map((s) => (
-              <li key={s.url}>
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
-                >
-                  {s.name} <ExternalLink size={13} aria-hidden />
-                </a>
-              </li>
-            ))}
-          </ul>
+        <Section icon={ExternalLink} title="Official Indian information sources">
+          <p className="text-[13px] leading-relaxed text-muted">
+            Guidance in this guide is summarised from the official Indian sources below. National
+            guidance applies across India; Punjab-specific guidance comes from the Government of
+            Punjab. All links open in a new tab.
+          </p>
+
+          {(["national", "punjab"] as const).map((scope) => {
+            const list = guide.sources.filter((s) => s.scope === scope);
+            if (list.length === 0) return null;
+            return (
+              <div key={scope} className="mt-4">
+                <h3 className="flex items-center gap-2 text-[13px] font-bold uppercase tracking-wide text-ink">
+                  <span
+                    aria-hidden
+                    className={`inline-block h-2 w-2 rounded-full ${
+                      scope === "punjab" ? "bg-brand-orange" : "bg-brand-teal"
+                    }`}
+                  />
+                  {scope === "punjab" ? "Punjab-specific guidance" : "National guidance (India)"}
+                </h3>
+                <ul className="mt-2.5 space-y-2.5">
+                  {list.map((s) => (
+                    <li key={s.url} className="rounded-xl border border-line bg-surface2 px-3.5 py-3">
+                      <a
+                        href={s.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-start gap-1.5 text-[13.5px] font-semibold text-accent hover:underline"
+                      >
+                        <span>{s.org}</span>
+                        <ExternalLink size={13} className="mt-0.5 shrink-0" aria-hidden />
+                        <span className="sr-only">(opens in a new tab)</span>
+                      </a>
+                      <p className="mt-0.5 text-[13px] font-medium text-ink">{s.title}</p>
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-muted">{s.why}</p>
+                      <p className="mt-1 break-all text-[11px] text-muted">{s.url}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+
           <p className="mt-4 text-[12px] italic text-muted">
-            Guidance summarised from the sources above. Always follow instructions from your
-            local emergency authorities during an actual event.
+            In an emergency in India, call 112. Always follow the current instructions of your
+            district administration and local emergency authorities — this guide is educational
+            and is not a live warning service.
           </p>
         </Section>
       </div>

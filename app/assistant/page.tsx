@@ -25,7 +25,7 @@ const WELCOME: Message = {
   id: "welcome",
   role: "assistant",
   content:
-    "Hello! I'm the DisasterReady preparedness assistant. I can help you understand disaster preparedness, organise checklists, and learn from our safety guides.\n\nImportant: I provide general educational guidance only — I cannot provide live emergency alerts or dispatch services. If you are in immediate danger, call your local emergency number (112 in Europe, 911 in North America, 999 in the UK).",
+    "Hello! I'm the DisasterReady preparedness assistant. I can help you understand disaster preparedness in India, organise checklists, and learn from our safety guides for floods, earthquakes, wildfires and storms.\n\nImportant: I provide general educational guidance only — I cannot provide live emergency alerts or dispatch services. If you are in immediate danger in India, call 112 and follow the current instructions of your district administration and local emergency authorities.",
   at: new Date().toISOString(),
 };
 

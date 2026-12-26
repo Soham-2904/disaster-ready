@@ -16,9 +16,8 @@ export function Footer() {
           <div className="mt-5 flex items-start gap-2 rounded-xl border border-brand-orange/40 bg-[var(--warn-soft)] p-3 text-[13px] text-ink">
             <AlertTriangle size={16} className="mt-0.5 shrink-0 text-brand-orange" aria-hidden />
             <span>
-              In an immediate emergency, always call your local emergency number
-              (e.g. 112 in Europe, 911 in North America, 999 in the UK) and follow
-              official instructions.
+              In an immediate emergency in India, call 112 and follow the current
+              instructions of your district administration and local authorities.
             </span>
           </div>
         </div>
@@ -38,8 +37,23 @@ export function Footer() {
             <li><Link className="hover:text-accent" href="/map">Resource Map</Link></li>
             <li><Link className="hover:text-accent" href="/alerts">Alert Centre</Link></li>
             <li>
-              <a className="inline-flex items-center gap-1 hover:text-accent" href="https://www.ready.gov" target="_blank" rel="noreferrer">
-                Ready.gov <ExternalLink size={12} aria-hidden />
+              <a className="inline-flex items-center gap-1 hover:text-accent" href="https://ndma.gov.in/" target="_blank" rel="noopener noreferrer">
+                NDMA <ExternalLink size={12} aria-hidden />
+              </a>
+            </li>
+            <li>
+              <a className="inline-flex items-center gap-1 hover:text-accent" href="https://sachet.ndma.gov.in/" target="_blank" rel="noopener noreferrer">
+                NDMA SACHET alerts <ExternalLink size={12} aria-hidden />
+              </a>
+            </li>
+            <li>
+              <a className="inline-flex items-center gap-1 hover:text-accent" href="https://mausam.imd.gov.in/" target="_blank" rel="noopener noreferrer">
+                IMD weather warnings <ExternalLink size={12} aria-hidden />
+              </a>
+            </li>
+            <li>
+              <a className="inline-flex items-center gap-1 hover:text-accent" href="https://punjab.gov.in/" target="_blank" rel="noopener noreferrer">
+                Government of Punjab <ExternalLink size={12} aria-hidden />
               </a>
             </li>
           </ul>
