@@ -64,11 +64,29 @@ saved remotely when it is not.
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase auth + data sync | Supabase Dashboard → Project Settings → API |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase auth + data sync (publishable/anon key — safe for the browser) | Same as above |
 | `GEMINI_API_KEY` | AI assistant (server-side only) | https://aistudio.google.com/app/apikey |
-| `GEMINI_MODEL` | Optional model override (default `gemini-1.5-flash`) | — |
+| `GEMINI_MODEL` | Optional model override (default `gemini-3.8-flash`) | List models your key can access via the status check |
 | `NEXT_PUBLIC_SITE_URL` | Optional public URL for metadata | — |
 
 > ⚠️ **Never** commit `.env.local`, API keys, or the Supabase **service-role** key.
 > The service-role key is never used by this app.
+>
+> **`NEXT_PUBLIC_*` values are inlined at build time.** Set them before `npm run build`
+> (or in Vercel → Settings → Environment Variables before deploying) and rebuild after any
+> change — otherwise the browser bundle stays in demo mode even though the server sees them.
+
+### Checking the configuration (real checks, not guesses)
+
+`GET /api/status` performs live authenticated calls and returns one of three states per
+integration — `connected`, `not_configured` or `failed`:
+
+- **Supabase** — calls `GET {url}/auth/v1/health` with the anon key, then reads
+  `public.profiles` through PostgREST. This also proves whether the SQL migration has been
+  applied (a missing table is reported as *connection failed — schema missing*).
+- **Gemini** — calls `models.list` with the server-side key and verifies that `GEMINI_MODEL`
+  is actually offered to that key.
+
+The same statuses appear in **Profile** and **Settings → Integration status** with a
+*Re-check* button. Secrets are never returned to the browser.
 
 ---
 
@@ -82,8 +100,14 @@ saved remotely when it is not.
 3. Copy `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` into `.env.local`.
 4. (Optional) In **Authentication → Providers → Email**, configure email confirmation and
    password-reset redirect URLs (`<your-site>/login`).
-5. Restart the dev server. The app detects the credentials and switches from demo mode to
-   connected mode automatically.
+5. Rebuild and restart (`npm run build && npm start`, or `npm run dev`). The app detects the
+   credentials at build time and switches from demo mode to connected mode automatically.
+6. Open **Settings → Integration status** (or `GET /api/status`) and confirm Supabase shows
+   **Connected**. Until that check passes, the app keeps working in clearly-labelled demo mode.
+
+> Where to enter the values: locally in `.env.local` at the repository root; on Vercel in
+> **Project → Settings → Environment Variables**; in an Arena workspace, ask the agent to write
+> them into `.env.local` (never committed) or paste them into the Vercel project settings.
 
 ### Database tables
 
@@ -99,6 +123,31 @@ saved remotely when it is not.
 
 All private tables enforce **Row Level Security**: users can only access their own rows.
 Public educational content lives in code (`lib/data.ts`), separate from private records.
+
+---
+
+## Data synchronisation
+
+- Every change to tasks, kit items, bookmarks, profile and preferences is written to
+  localStorage **and** upserted to Supabase when a user is signed in. Writes use
+  `onConflict` targets and remove rows deleted locally, so the account mirrors the app.
+- Sync failures are never silent: the error message is surfaced in **Settings → Account sync**
+  and **Settings → Integration status** instead of claiming a successful remote save.
+- **Restore from my account** (Settings) pulls the signed-in user's rows back into the app —
+  useful on a new device. RLS guarantees the queries can only return that user's own rows.
+
+---
+
+## Quality assurance scripts
+
+Playwright-driven checks (dev dependency) run against a production build:
+
+```bash
+npm run build && npx next start -p 3200   # in one terminal
+node qa/sweep.mjs http://127.0.0.1:3200   # routes, drawer nav, theme, CRUD, forms, PDF
+node qa/pwa-offline.mjs                   # manifest, service worker, offline guide, 404
+node qa/hydration-repro.mjs               # asserts no React hydration errors after edits
+```
 
 ---
 

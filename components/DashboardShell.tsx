@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
   Bot,
@@ -42,11 +42,47 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   const { user, loading, demoMode } = useSessionUser();
   const { t } = useLang();
   const [open, setOpen] = useState(false);
+  const drawerId = useId();
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Close the mobile drawer whenever the route changes.
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
+  // Escape closes the drawer; focus moves into it on open and back on close.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden"; // no background scroll on mobile
+    closeButtonRef.current?.focus();
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [open]);
 
   // Protected route: in connected mode a real session is required.
   useEffect(() => {
     if (!loading && !demoMode && !user) router.replace("/login");
   }, [loading, demoMode, user, router]);
+
+  /**
+   * Dashboard pages read their state from localStorage, which the server
+   * cannot see. Rendering that content during SSR/hydration would therefore
+   * always diverge from the browser and trigger React hydration errors, so
+   * children are mounted on the client only — after the session has resolved.
+   * The shell (navigation, header, theme) is still server-rendered.
+   */
+  const blocked = loading || (!demoMode && !user);
 
   const initials = (user?.name ?? "D")
     .split(" ")
@@ -60,9 +96,10 @@ export function DashboardShell({ children }: { children: ReactNode }) {
       <div className="flex items-center justify-between px-5 py-4">
         <Logo />
         <button
+          ref={closeButtonRef}
           type="button"
-          className="rounded-lg p-1.5 text-muted hover:bg-surface2 lg:hidden"
-          aria-label="Close sidebar"
+          className="rounded-lg p-1.5 text-muted hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 lg:hidden"
+          aria-label="Close navigation menu"
           onClick={() => setOpen(false)}
         >
           <X size={20} />
@@ -79,7 +116,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               onClick={() => setOpen(false)}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition",
+                "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2",
                 active
                   ? "bg-[var(--accent-soft)] text-accent"
                   : "text-muted hover:bg-surface2 hover:text-ink"
@@ -126,12 +163,15 @@ export function DashboardShell({ children }: { children: ReactNode }) {
       {/* Mobile top bar */}
       <div className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b border-line bg-surface/90 px-4 backdrop-blur-md lg:hidden">
         <button
+          ref={menuButtonRef}
           type="button"
-          className="flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface text-ink"
-          aria-label="Open navigation"
-          onClick={() => setOpen(true)}
+          className="flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+          aria-label={open ? "Close navigation" : "Open navigation"}
+          aria-expanded={open}
+          aria-controls={drawerId}
+          onClick={() => setOpen((v) => !v)}
         >
-          <Menu size={20} />
+          {open ? <X size={20} aria-hidden /> : <Menu size={20} aria-hidden />}
         </button>
         <Logo compact />
         <div className="ml-auto">
@@ -150,17 +190,38 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           <button
             type="button"
             aria-label="Close navigation overlay"
-            className="absolute inset-0 bg-navy-950/60"
+            tabIndex={-1}
+            className="absolute inset-0 h-full w-full bg-navy-950/60"
             onClick={() => setOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 w-72 border-r border-line bg-surface shadow-pop">
+          <aside
+            id={drawerId}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Dashboard navigation"
+            className="absolute inset-y-0 left-0 flex w-[min(18rem,85vw)] max-w-full flex-col overflow-y-auto border-r border-line bg-surface shadow-pop"
+          >
             {sidebar}
           </aside>
         </div>
       )}
 
       <div className="lg:pl-64">
-        <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:py-8">{children}</div>
+        <div className="mx-auto w-full max-w-6xl overflow-x-hidden px-4 py-6 sm:px-6 lg:py-8">
+          {blocked ? (
+            <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-center">
+              <span
+                aria-hidden
+                className="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-brand-teal motion-reduce:animate-none"
+              />
+              <p className="text-sm text-muted">
+                {loading ? "Checking your session…" : "Redirecting to sign in…"}
+              </p>
+            </div>
+          ) : (
+            children
+          )}
+        </div>
       </div>
     </div>
   );

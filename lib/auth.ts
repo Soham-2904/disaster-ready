@@ -46,6 +46,33 @@ export async function requestPasswordReset(email: string) {
   if (error) throw new Error(error.message);
 }
 
+/**
+ * Complete a password recovery: Supabase emails a link that creates a short
+ * recovery session; the user then sets a new password here.
+ */
+export async function updatePassword(password: string) {
+  const sb = getSupabase();
+  if (!sb) throw new Error("Supabase is not configured. See README → Setup.");
+  const { error } = await sb.auth.updateUser({ password });
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * True when the current page load is a Supabase recovery redirect (or any
+ * short-lived session created by an emailed link), i.e. the user is allowed
+ * to set a new password.
+ */
+export async function hasRecoverySession(): Promise<boolean> {
+  const sb = getSupabase();
+  if (!sb) return false;
+  try {
+    const { data } = await sb.auth.getSession();
+    return Boolean(data.session);
+  } catch {
+    return false;
+  }
+}
+
 export async function signOut() {
   setDemoUser(null);
   const sb = getSupabase();

@@ -8,6 +8,7 @@ import { Badge, Card, CardHeader, DemoBanner, SectionTitle, btnPrimary, inputCls
 import { GUIDES } from "@/lib/data";
 import { loadBookmarks, loadKit, loadProfile, loadTasks, saveProfile, useLocalState } from "@/lib/store";
 import { isSupabaseConfigured } from "@/lib/supabase";
+import { IntegrationStatus } from "@/components/IntegrationStatus";
 import { useSessionUser } from "@/lib/auth";
 import { generateReportPdf } from "@/lib/report";
 
@@ -52,6 +53,10 @@ export default function ProfilePage() {
         <DemoBanner message="Profile changes are saved locally in this browser. Connect Supabase to store them in your account." />
       )}
       <SectionTitle title="Your Profile" subtitle="Personal information, saved content and preparedness history." />
+
+      <div className="mb-5">
+        <IntegrationStatus compact />
+      </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>

@@ -50,7 +50,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "No message provided." }, { status: 400 });
   }
 
-  const model = process.env.GEMINI_MODEL || "gemini-1.5-flash";
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
   const contents = messages.map((m) => ({
     role: m.role === "assistant" ? "model" : "user",
     parts: [{ text: m.content }],
@@ -58,7 +58,9 @@ export async function POST(req: Request) {
 
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -67,29 +69,103 @@ export async function POST(req: Request) {
           contents,
           generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
         }),
+        signal: AbortSignal.timeout(30000),
       }
     );
 
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
+      // Server-side log only — never returned to the browser, never includes the key.
       console.error("Gemini API error", res.status, detail.slice(0, 300));
+
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        return NextResponse.json(
+          {
+            error:
+              "The Gemini API key was rejected. Check GEMINI_API_KEY on the server — create a new key in Google AI Studio if needed.",
+            code: "invalid_key",
+          },
+          { status: 502 }
+        );
+      }
+      if (res.status === 404) {
+        return NextResponse.json(
+          {
+            error: `The configured model "${model}" is not available to this API key. Set GEMINI_MODEL to a model your key can use (for example gemini-3.8-flash).`,
+            code: "model_not_found",
+          },
+          { status: 502 }
+        );
+      }
+      if (res.status === 429) {
+        return NextResponse.json(
+          {
+            error:
+              "The AI service is rate limiting requests right now. Please wait a moment and try again.",
+            code: "rate_limited",
+          },
+          { status: 429 }
+        );
+      }
+      if (res.status >= 500) {
+        return NextResponse.json(
+          {
+            error: "The AI service is temporarily unavailable. Please try again in a moment.",
+            code: "upstream_error",
+          },
+          { status: 502 }
+        );
+      }
       return NextResponse.json(
-        { error: "The AI service returned an error. Please try again in a moment." },
+        { error: `The AI service returned an error (HTTP ${res.status}).`, code: "upstream_error" },
         { status: 502 }
       );
     }
 
-    const data = await res.json();
-    const text =
-      data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? "").join("") ??
-      "I could not generate a response. Please try again.";
+    const data = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+      promptFeedback?: { blockReason?: string };
+      usageMetadata?: { totalTokenCount?: number };
+    };
+
+    const blockReason = data.promptFeedback?.blockReason;
+    if (blockReason) {
+      return NextResponse.json({
+        reply:
+          "I can't answer that request. I'm limited to general disaster-preparedness education. If you are in danger in India, call 112 and follow the instructions of your district administration.",
+        code: "blocked",
+      });
+    }
+
+    const candidate = data.candidates?.[0];
+    const text = (candidate?.content?.parts ?? [])
+      .map((part) => part.text ?? "")
+      .join("")
+      .trim();
+
+    if (!text) {
+      const reason = candidate?.finishReason;
+      return NextResponse.json({
+        reply:
+          reason === "MAX_TOKENS"
+            ? "That answer was cut short. Please ask a narrower question and I'll try again."
+            : "The AI service returned an empty answer. Please rephrase your question or try again.",
+        code: "empty_response",
+      });
+    }
 
     return NextResponse.json({ reply: text });
   } catch (err) {
-    console.error("Gemini request failed", err);
+    const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+    console.error("Gemini request failed", err instanceof Error ? err.name : "unknown");
     return NextResponse.json(
-      { error: "Could not reach the AI service. Check your connection and try again." },
-      { status: 502 }
+      {
+        error: timedOut
+          ? "The AI service took too long to respond. Please try again."
+          : "Could not reach the AI service. Check the server's network access and try again.",
+        code: timedOut ? "timeout" : "network_error",
+      },
+      { status: timedOut ? 504 : 502 }
     );
   }
 }

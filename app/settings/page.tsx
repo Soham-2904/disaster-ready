@@ -8,6 +8,8 @@ import { useTheme, type ThemeMode } from "@/lib/theme";
 import { useLang, type Lang } from "@/lib/i18n";
 import { loadProfile, saveProfile, useLocalState } from "@/lib/store";
 import { isSupabaseConfigured } from "@/lib/supabase";
+import { IntegrationStatus } from "@/components/IntegrationStatus";
+import { restoreFromAccount, subscribeSync, type RemoteSyncState } from "@/lib/store";
 import { cn } from "@/lib/cn";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -28,6 +30,20 @@ export default function SettingsPage() {
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [installed, setInstalled] = useState(false);
   const [cleared, setCleared] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreResult, setRestoreResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [sync, setSync] = useState<RemoteSyncState>({ state: "idle" });
+
+  useEffect(() => subscribeSync(setSync), []);
+
+  const restore = async () => {
+    setRestoring(true);
+    setRestoreResult(null);
+    const result = await restoreFromAccount();
+    setRestoreResult({ ok: result.ok, message: result.message });
+    setRestoring(false);
+    if (result.ok) window.setTimeout(() => window.location.reload(), 1500);
+  };
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -70,6 +86,10 @@ export default function SettingsPage() {
         <DemoBanner message="Preferences are stored locally in this browser. Connect Supabase to sync them to your account." />
       )}
       <SectionTitle title="Settings" subtitle="Theme, language, notifications and app preferences." />
+
+      <div className="mb-5">
+        <IntegrationStatus />
+      </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
         {/* Theme */}
@@ -195,6 +215,54 @@ export default function SettingsPage() {
               <Trash2 size={15} aria-hidden /> Clear local demo data
             </button>
             {cleared && <p role="status" className="text-sm text-accent">Local data cleared — reloading…</p>}
+          </div>
+        </Card>
+
+        {/* Account sync (Supabase only) */}
+        <Card>
+          <CardHeader
+            title="Account sync"
+            subtitle="Pull your saved records from your Supabase account"
+          />
+          <div className="space-y-3 p-5">
+            <p className="text-[13px] leading-relaxed text-muted">
+              Checklist tasks, kit items, saved guides and preferences are written to your
+              account whenever you change them while signed in. Use this to restore them on a
+              new device or after clearing browser data.
+            </p>
+            <button
+              type="button"
+              onClick={() => void restore()}
+              disabled={restoring || !isSupabaseConfigured}
+              className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download size={15} aria-hidden />
+              {restoring ? "Restoring…" : "Restore from my account"}
+            </button>
+            {!isSupabaseConfigured && (
+              <p className="text-[12.5px] text-muted">
+                Supabase is not configured, so there is no account to restore from. Everything
+                stays in this browser.
+              </p>
+            )}
+            {restoreResult && (
+              <p
+                role="status"
+                className={`text-[13px] ${restoreResult.ok ? "text-accent" : "text-brand-red"}`}
+              >
+                {restoreResult.message}
+                {restoreResult.ok ? " Reloading…" : ""}
+              </p>
+            )}
+            <p className="text-[12px] text-muted">
+              Last remote write:{" "}
+              {sync.state === "synced" && `succeeded at ${new Date(sync.at).toLocaleTimeString()}`}
+              {sync.state === "syncing" && "in progress…"}
+              {sync.state === "idle" && "none in this session"}
+              {sync.state === "error" && (
+                <span className="text-brand-red">failed — {sync.message}</span>
+              )}
+            </p>
           </div>
         </Card>
       </div>
