@@ -20,6 +20,7 @@
  * Requires a production build (npm run build) because it runs `next start`.
  */
 import { execSync, spawn } from "node:child_process";
+import net from "node:net";
 import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
@@ -38,6 +39,10 @@ const results = [];
 
 const record = (name, pass, detail = "") => results.push({ name, pass, detail });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Diagnostics assertions read only what was appended since a marker. */
+const logLen = () => (fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, "utf8").length : 0);
+const logSince = (offset) => (fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, "utf8").slice(offset) : "");
 
 /* ── Stub that impersonates the Gemini endpoint ─────────────────────────── */
 const CORS = { "content-type": "application/json" };
@@ -154,10 +159,94 @@ function streamFrames() {
   ];
 }
 
-function sendSse(res) {
-  res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
-  for (const frame of streamFrames()) res.write(`data: ${JSON.stringify(frame)}\n\n`);
+const SSE_HEAD = { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" };
+
+function sendSse(res, separator = "\n\n") {
+  res.writeHead(200, SSE_HEAD);
+  for (const frame of streamFrames()) res.write(`data: ${JSON.stringify(frame)}${separator}`);
   res.end();
+}
+
+/**
+ * Every framing variant a real upstream may legitimately produce, plus the
+ * malformed ones. Returns true when the mode was handled here.
+ */
+async function sendStreamVariant(res, mode) {
+  const frames = streamFrames();
+  switch (mode) {
+    case "stream":
+      return sendSse(res, "\n\n"), true;
+    case "stream_crlf":
+      return sendSse(res, "\r\n\r\n"), true;
+    case "stream_cr":
+      // CR-only line endings: legal in SSE, and previously unparseable here.
+      return sendSse(res, "\r\r"), true;
+    case "stream_no_trailing_blank": {
+      // Final frame ends with a single newline: no blank line, then EOF.
+      const body = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("");
+      res.writeHead(200, SSE_HEAD);
+      res.end(body.replace(/\n\n$/, "\n"));
+      return true;
+    }
+    case "stream_split": {
+      // Cuts mid-JSON and between the CR and LF of a frame separator.
+      const body = frames.map((f) => `data: ${JSON.stringify(f)}\r\n\r\n`).join("");
+      const sep = body.indexOf("\r\n\r\n");
+      const cuts = [body.indexOf("{") + 9, body.indexOf("{") + 16, sep + 1, sep + 2, sep + 5].sort((a, b) => a - b);
+      res.writeHead(200, SSE_HEAD);
+      let prev = 0;
+      for (const cut of cuts) {
+        if (cut <= prev || cut >= body.length) continue;
+        res.write(body.slice(prev, cut));
+        prev = cut;
+        await sleep(12);
+      }
+      res.write(body.slice(prev));
+      res.end();
+      return true;
+    }
+    case "stream_multidata": {
+      // One frame whose pretty-printed JSON spans several data: lines (the SSE
+      // spec joins them with "\n", so the payload must be assembled, not per-line).
+      const pretty = JSON.stringify(frames[0], null, 2).split("\n");
+      const body =
+        pretty.map((line) => `data: ${line}`).join("\n") +
+        "\n\n" +
+        `data: ${JSON.stringify(frames[3])}\n\n`;
+      res.writeHead(200, SSE_HEAD);
+      res.end(body);
+      return true;
+    }
+    case "stream_two_objects": {
+      // One frame carrying two complete JSON objects (non-spec, seen in the wild).
+      res.writeHead(200, SSE_HEAD);
+      res.end(`data: ${JSON.stringify(frames[0])}\ndata: ${JSON.stringify(frames[3])}\n\n`);
+      return true;
+    }
+    case "stream_json_array":
+      // Documented shape of :streamGenerateContent when ?alt=sse is not honoured.
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify([frames[0], frames[3]]));
+      return true;
+    case "stream_garbage":
+      // A 200 that is not a Gemini response at all (edge/proxy page).
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<html><body><h1>502 Proxy Error</h1></body></html>");
+      return true;
+    case "stream_empty_true": {
+      // Genuinely empty answer: real frame, STOP, real usage metadata.
+      res.writeHead(200, SSE_HEAD);
+      res.end(
+        `data: ${JSON.stringify({
+          candidates: [{ content: { parts: [] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 0, totalTokenCount: 20 },
+        })}\n\n`
+      );
+      return true;
+    }
+    default:
+      return false;
+  }
 }
 
 async function startStub(certDir) {
@@ -177,7 +266,16 @@ async function startStub(certDir) {
         if (mode === "hang") return;
 
         const isStream = (req.url ?? "").includes("streamGenerateContent");
-        if (isStream && (mode === "ok" || mode === "stream")) return sendSse(res);
+        if (isStream) {
+          void sendStreamVariant(res, mode).then((handled) => {
+            if (!handled) {
+              const { status, body: payload } = stubReply();
+              res.writeHead(status, CORS);
+              res.end(JSON.stringify(payload));
+            }
+          });
+          return;
+        }
 
         const { status, body: payload } = stubReply();
         res.writeHead(status, CORS);
@@ -190,13 +288,37 @@ async function startStub(certDir) {
   return server;
 }
 
+/**
+ * A server left behind by an earlier run would answer for a build we did not
+ * make, which silently turns real failures into passes (and vice versa).
+ */
+function assertPortFree(port) {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", (err) =>
+      reject(
+        new Error(
+          `port ${port} is already in use (${err.code}) — stop the leftover server and rerun; results would otherwise be untrue`
+        )
+      )
+    );
+    probe.once("listening", () => probe.close(() => resolve()));
+    probe.listen(port, "127.0.0.1");
+  });
+}
+
 /* ── App instances ─────────────────────────────────────────────────────── */
 async function startApp(port, env) {
+  await assertPortFree(port);
   const logFd = fs.openSync(LOG_FILE, "a");
+  // detached: npx spawns next-server as a grandchild, so the whole process group
+  // has to be killable — otherwise a leftover server keeps the port and later
+  // runs silently test a stale build.
   const child = spawn("npx", ["next", "start", "-H", "127.0.0.1", "-p", String(port)], {
     cwd: ROOT,
     env: { ...process.env, ...env },
     stdio: ["ignore", logFd, logFd],
+    detached: true,
   });
   for (let i = 0; i < 60; i++) {
     try {
@@ -577,6 +699,127 @@ try {
     record("stream error still terminates with done", r.frames.at(-1)?.done === true);
   }
 
+  /* 17b. Line-ending and framing tolerance (the production failure class) */
+  {
+    const variants = [
+      ["stream_crlf", "CRLF frame separators"],
+      ["stream_cr", "CR-only frame separators"],
+      ["stream_split", "frames cut across reads (mid-JSON, mid-CRLF)"],
+      ["stream_multidata", "one frame split over two data: lines"],
+      ["stream_two_objects", "one frame carrying two JSON objects"],
+    ];
+
+    for (const [mode, label] of variants) {
+      setMode(mode);
+      const r = await askStream(APP_WITH_KEY);
+      const text = r.frames
+        .filter((f) => typeof f.delta === "string")
+        .map((f) => f.delta)
+        .join("");
+      record(
+        `stream tolerates ${label}`,
+        /Boil/.test(text) && r.frames.at(-1)?.done === true && !r.frames.some((f) => f.error),
+        `${text.slice(0, 44)} | frames=${r.frames.length}`
+      );
+      record(`no thought text leaks with ${label}`, !text.includes(THOUGHT_TEXT));
+    }
+  }
+
+  /* 17c. Final frame without a blank line must still be processed */
+  {
+    setMode("stream_no_trailing_blank");
+    const offset = logLen();
+    const r = await askStream(APP_WITH_KEY);
+    const text = r.frames
+      .filter((f) => typeof f.delta === "string")
+      .map((f) => f.delta)
+      .join("");
+    record(
+      "unterminated final frame still yields its text",
+      /Store it covered\./.test(text),
+      text.slice(0, 60)
+    );
+    record("unterminated final frame still ends with done", r.frames.at(-1)?.done === true);
+    const log = logSince(offset);
+    record(
+      "unterminated final frame still contributes finishReason",
+      /"event":"gemini\.stream_ok"/.test(log) && /"finishReason":"STOP"/.test(log),
+      log.match(/"finishReason":"[A-Z_]*"/)?.[0] ?? "no finishReason"
+    );
+    record(
+      "tail flush also recovers usage metadata",
+      /"totalTokens":35/.test(log),
+      log.match(/"totalTokens":[0-9]+/)?.[0] ?? "no totalTokens"
+    );
+  }
+
+  /* 17d. JSON-array body (documented shape when alt=sse is not honoured) */
+  {
+    setMode("stream_json_array");
+    const offset = logLen();
+    const r = await askStream(APP_WITH_KEY);
+    const text = r.frames
+      .filter((f) => typeof f.delta === "string")
+      .map((f) => f.delta)
+      .join("");
+    record(
+      "JSON array body falls back and yields text",
+      /Boil/.test(text) && /Store it covered\./.test(text) && r.frames.at(-1)?.done === true,
+      text.slice(0, 60)
+    );
+    record("JSON fallback is recorded in diagnostics", /"jsonFallback":true/.test(logSince(offset)));
+  }
+
+  /* 17e. Malformed upstream: 200 with a non-Gemini body */
+  {
+    setMode("stream_garbage");
+    const offset = logLen();
+    const r = await askStream(APP_WITH_KEY);
+    const errorFrame = r.frames.find((f) => f.error);
+    record(
+      "unparseable 200 → upstream_format (not 'empty answer')",
+      errorFrame?.code === "upstream_format",
+      errorFrame?.code ?? "no error frame"
+    );
+    record(
+      "upstream_format message does not blame the user",
+      /server-side integration problem/i.test(errorFrame?.error ?? ""),
+      (errorFrame?.error ?? "").slice(0, 60)
+    );
+    const log = logSince(offset);
+    record(
+      "diagnostics record framesSeen/bytesRead/contentType for an unparseable body",
+      /"event":"gemini\.stream_unparsed"/.test(log) &&
+        /"framesSeen":0/.test(log) &&
+        /"bytesRead":[1-9][0-9]*/.test(log) &&
+        /"contentType":"text\/html"/.test(log),
+      log.match(/"bodyKind":"[^"]*"/)?.[0] ?? "no bodyKind"
+    );
+    record("nor the API key", !log.includes(FAKE_KEY));
+    record("nor the user's question", !log.includes(FIRST_QUESTION));
+    record("nor the response body", !/<h1>|Proxy Error/.test(log));
+  }
+
+  /* 17f. A genuinely empty answer must stay empty_response, not upstream_format */
+  {
+    setMode("stream_empty_true");
+    const offset = logLen();
+    const r = await askStream(APP_WITH_KEY);
+    const replyFrame = r.frames.find((f) => typeof f.reply === "string");
+    record(
+      "real empty answer → empty_response (unchanged)",
+      replyFrame?.code === "empty_response" && /empty answer/i.test(replyFrame?.reply ?? ""),
+      replyFrame?.code ?? "no reply frame"
+    );
+    record("real empty answer does not raise an error frame", !r.frames.some((f) => f.error));
+    const log = logSince(offset);
+    record(
+      "SSE bodies never take the JSON fallback",
+      /"event":"gemini\.stream_ok"/.test(log) && /"jsonFallback":false/.test(log) && /"framesSeen":1/.test(log),
+      log.match(/"framesSeen":[0-9]+/)?.[0] ?? "no framesSeen"
+    );
+  }
+
   /* 18. Diagnostics: structured, secret-free, content-free */
   setMode("ok");
   {
@@ -597,10 +840,15 @@ try {
   }
 } finally {
   for (const child of [appWithKey, appNoKey, appShortTimeout]) {
+    if (!child) continue;
     try {
-      child.kill("SIGKILL");
+      process.kill(-child.pid, "SIGKILL"); // whole group: npx + next-server
     } catch {
-      /* already gone */
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
     }
   }
   try {

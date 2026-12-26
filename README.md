@@ -161,7 +161,8 @@ key or the user's message text.
 | Browser cancelled the request | 499 | `client_closed` |
 | Network unreachable | 502 | `network_error` |
 | Answer withheld by safety filter | 200 with `reply` | `blocked` / `safety_blocked` |
-| Empty answer | 200 with `reply` | `empty_response` |
+| Empty answer (the model really produced no text) | 200 with `reply` | `empty_response` |
+| Upstream body could not be read as SSE or JSON | 200 with `error` | `upstream_format` |
 
 Raw Google error text is logged server-side only — never returned to the browser and never
 including the key.

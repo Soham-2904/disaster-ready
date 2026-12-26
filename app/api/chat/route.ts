@@ -450,6 +450,93 @@ async function callGemini({ url, payload, apiKey, timeoutMs, requestSignal }: Ca
   }
 }
 
+/** True only for a body that really is a JSON document. */
+function parseJsonSafely(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) return undefined;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Structural classification for diagnostics: media type plus the *shape* of the
+ * body. Deliberately carries no response content.
+ */
+function classifyBody(raw: string, contentType: string, isSse: boolean): string {
+  const mediaType = contentType.split(";")[0].trim().toLowerCase() || "none";
+  const head = raw.trimStart();
+  const shape = head.startsWith("[")
+    ? "json-array"
+    : head.startsWith("{")
+      ? "json-object"
+      : head.startsWith("<")
+        ? "markup"
+        : head.length
+          ? "text"
+          : "empty";
+  return `${isSse ? "sse" : mediaType}:${shape}`;
+}
+
+/**
+ * Incremental SSE frame reader.
+ *
+ * Framing is tolerant of LF, CRLF and CR line endings — including a CRLF pair
+ * split across two network chunks: a trailing CR is held back instead of being
+ * normalised on its own, so it can never be mistaken for a finished line ending.
+ * Residual bytes are flushed at the end so a final frame without a trailing
+ * blank line is not dropped.
+ */
+function createSseFrameReader(): {
+  push: (chunk: string, onFrame: (frame: string) => void) => void;
+  flush: (onFrame: (frame: string) => void) => void;
+} {
+  let pending = "";
+  let carryCR = false;
+
+  const toLines = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+  const drain = (onFrame: (frame: string) => void) => {
+    let boundary = pending.indexOf("\n\n");
+    while (boundary !== -1) {
+      const frame = pending.slice(0, boundary);
+      pending = pending.slice(boundary + 2);
+      if (frame.trim()) onFrame(frame);
+      boundary = pending.indexOf("\n\n");
+    }
+  };
+
+  return {
+    push(chunk: string, onFrame: (frame: string) => void) {
+      let text = chunk;
+      if (carryCR) {
+        text = `\r${text}`;
+        carryCR = false;
+      }
+      if (text.endsWith("\r")) {
+        carryCR = true;
+        text = text.slice(0, -1);
+      }
+      pending += toLines(text);
+      drain(onFrame);
+    },
+    flush(onFrame: (frame: string) => void) {
+      if (carryCR) {
+        pending += "\r";
+        carryCR = false;
+      }
+      pending = toLines(pending);
+      drain(onFrame);
+      const rest = pending.trim();
+      pending = "";
+      if (rest) onFrame(rest);
+    },
+  };
+}
+
 const SSE_HEADERS = {
   "Content-Type": "text/event-stream; charset=utf-8",
   "Cache-Control": "no-store, no-transform",
@@ -556,64 +643,173 @@ export async function POST(req: Request) {
             return;
           }
 
+          const contentTypeHeader = res.headers.get("content-type") ?? "";
+          const isSse = contentTypeHeader.toLowerCase().includes("text/event-stream");
+
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
-          let buffer = "";
+          const frameReader = createSseFrameReader();
+
           let text = "";
           let finishReason: string | undefined;
           let blockReason: string | undefined;
           let usage: GoogleResponse["usageMetadata"];
+          let framesSeen = 0;
+          let bytesRead = 0;
+          let sawDataLine = false;
+          let rawBody = "";
+          let jsonFallback = false;
+          let terminated = false;
+
+          const finishStream = () => {
+            try {
+              streamController.close();
+            } catch {
+              /* already closed */
+            }
+          };
+
+          /** Applies one GenerateContentResponse: an SSE frame or a JSON-fallback entry. */
+          const handleResponse = (parsed: GoogleResponse): void => {
+            blockReason = parsed.promptFeedback?.blockReason ?? blockReason;
+            // usageMetadata repeats per chunk and is cumulative: the last one wins.
+            if (parsed.usageMetadata) usage = parsed.usageMetadata;
+
+            const candidate = parsed.candidates?.[0];
+            if (candidate?.finishReason) finishReason = candidate.finishReason;
+
+            for (const part of candidate?.content?.parts ?? []) {
+              // Thought summaries are internal reasoning, never user-facing.
+              if (!part?.text || part.thought) continue;
+              text += part.text;
+              send({ delta: part.text });
+            }
+          };
+
+          const handlePayload = (payload: string): void => {
+            if (terminated) return;
+            const trimmed = payload.trim();
+            if (!trimmed || trimmed === "[DONE]") return;
+
+            let parsed: GoogleResponse;
+            try {
+              parsed = JSON.parse(trimmed) as GoogleResponse;
+            } catch {
+              // Skipped deliberately: the frame count still records whether any
+              // usable payload arrived, which is what separates "unparseable
+              // upstream" from "genuinely empty answer".
+              return;
+            }
+
+            framesSeen += 1;
+
+            if (parsed.error) {
+              const mapped = mapUpstreamError(parsed.error.code ?? 502, trimmed, model);
+              diag("gemini.stream_frame_error", {
+                ...baseLog,
+                ...mapped.log,
+                elapsedMs: Date.now() - startedAt,
+              });
+              send({ error: mapped.payload.error, code: mapped.payload.code });
+              send({ done: true });
+              terminated = true;
+              return;
+            }
+
+            handleResponse(parsed);
+          };
+
+          /** Extracts the `data:` payload(s) of one SSE frame. */
+          const handleFrame = (frame: string): void => {
+            const dataLines: string[] = [];
+            for (const line of frame.split("\n")) {
+              if (!line || line.startsWith(":")) continue; // blank line / SSE comment
+              if (!line.startsWith("data:")) continue; // event:, id:, retry:
+              sawDataLine = true;
+              let value = line.slice(5);
+              if (value.startsWith(" ")) value = value.slice(1); // one optional space
+              dataLines.push(value);
+            }
+            if (dataLines.length === 0) return;
+            if (dataLines.length === 1) {
+              handlePayload(dataLines[0]);
+              return;
+            }
+
+            // Per the SSE spec, multiple data lines form one payload joined by "\n"
+            // (pretty-printed JSON). Frames that instead carry several whole JSON
+            // objects are handled by parsing each line on its own.
+            const joined = dataLines.join("\n");
+            try {
+              JSON.parse(joined);
+              handlePayload(joined);
+              return;
+            } catch {
+              /* not a single JSON document */
+            }
+            for (const line of dataLines) handlePayload(line);
+          };
 
           for (;;) {
             const { value, done } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true });
+            if (value) bytesRead += value.byteLength;
+            const chunkText = decoder.decode(value, { stream: true });
+            if (!isSse) rawBody += chunkText;
+            frameReader.push(chunkText, handleFrame);
+            if (terminated) break;
+          }
 
-            let boundary = buffer.indexOf("\n\n");
-            while (boundary !== -1) {
-              const frame = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
-              boundary = buffer.indexOf("\n\n");
-
-              for (const line of frame.split("\n")) {
-                if (!line.startsWith("data:")) continue;
-                const raw = line.slice(5).trim();
-                if (!raw || raw === "[DONE]") continue;
-
-                let parsed: GoogleResponse;
-                try {
-                  parsed = JSON.parse(raw) as GoogleResponse;
-                } catch {
-                  continue;
-                }
-
-                if (parsed.error) {
-                  const mapped = mapUpstreamError(parsed.error.code ?? 502, raw, model);
-                  diag("gemini.stream_frame_error", {
-                    ...baseLog,
-                    ...mapped.log,
-                    elapsedMs: Date.now() - startedAt,
-                  });
-                  send({ error: mapped.payload.error, code: mapped.payload.code });
-                  send({ done: true });
-                  streamController.close();
-                  return;
-                }
-
-                blockReason = parsed.promptFeedback?.blockReason ?? blockReason;
-                if (parsed.usageMetadata) usage = parsed.usageMetadata;
-
-                const candidate = parsed.candidates?.[0];
-                if (candidate?.finishReason) finishReason = candidate.finishReason;
-
-                for (const part of candidate?.content?.parts ?? []) {
-                  // Thought summaries are internal reasoning, never user-facing.
-                  if (!part?.text || part.thought) continue;
-                  text += part.text;
-                  send({ delta: part.text });
-                }
-              }
+          if (!terminated) {
+            // Flush the decoder, then the reader's residual buffer, so a final
+            // frame that is not followed by a blank line still gets processed.
+            const tail = decoder.decode();
+            if (tail) {
+              if (!isSse) rawBody += tail;
+              frameReader.push(tail, handleFrame);
             }
+            frameReader.flush(handleFrame);
+          }
+
+          // JSON fallback — only for a body the upstream did not label as SSE that
+          // genuinely is a JSON document. That is the documented shape of
+          // :streamGenerateContent when ?alt=sse is not honoured.
+          if (!terminated && !isSse && framesSeen === 0) {
+            const parsedBody = parseJsonSafely(rawBody);
+            if (parsedBody !== undefined) {
+              const responses = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
+              for (const entry of responses) {
+                if (!entry || typeof entry !== "object") continue;
+                framesSeen += 1;
+                handleResponse(entry as GoogleResponse);
+              }
+              jsonFallback = framesSeen > 0;
+            }
+          }
+
+          if (terminated) {
+            finishStream();
+            return;
+          }
+
+          if (framesSeen === 0) {
+            diag("gemini.stream_unparsed", {
+              ...baseLog,
+              elapsedMs: Date.now() - startedAt,
+              contentType: contentTypeHeader.split(";")[0].trim().toLowerCase() || null,
+              bytesRead,
+              framesSeen,
+              sawDataLine,
+              bodyKind: classifyBody(rawBody, contentTypeHeader, isSse),
+            });
+            send({
+              error:
+                "The AI service sent a response the assistant could not read. This is a server-side integration problem, not something you did — please try again, and if it persists the assistant's response format needs attention.",
+              code: "upstream_format",
+            });
+            send({ done: true });
+            finishStream();
+            return;
           }
 
           if (blockReason) {
@@ -631,10 +827,14 @@ export async function POST(req: Request) {
             finishReason: finishReason ?? null,
             thoughtTokens: usage?.thoughtsTokenCount ?? null,
             totalTokens: usage?.totalTokenCount ?? null,
+            framesSeen,
+            bytesRead,
+            contentType: contentTypeHeader.split(";")[0].trim().toLowerCase() || null,
+            jsonFallback,
           });
 
           send({ done: true });
-          streamController.close();
+          finishStream();
         } catch (err) {
           const elapsedMs = Date.now() - startedAt;
           const timedOutNow = timedOut;
