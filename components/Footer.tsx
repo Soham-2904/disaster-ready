@@ -36,6 +36,7 @@ export function Footer() {
             <li><Link className="hover:text-accent" href="/guides">Safety Guides</Link></li>
             <li><Link className="hover:text-accent" href="/map">Resource Map</Link></li>
             <li><Link className="hover:text-accent" href="/alerts">Alert Centre</Link></li>
+            <li><Link className="hover:text-accent" href="/status">System status</Link></li>
             <li>
               <a className="inline-flex items-center gap-1 hover:text-accent" href="https://ndma.gov.in/" target="_blank" rel="noopener noreferrer">
                 NDMA <ExternalLink size={12} aria-hidden />
